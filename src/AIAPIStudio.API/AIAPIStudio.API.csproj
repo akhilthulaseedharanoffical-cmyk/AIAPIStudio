@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+<PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+<ItemGroup>
+<ProjectReference Include="..\AIAPIStudio.Application\AIAPIStudio.Application.csproj" />
+<ProjectReference Include="..\AIAPIStudio.Infrastructure\AIAPIStudio.Infrastructure.csproj" />
+</ItemGroup>
+<ItemGroup>
+<PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
+<PackageReference Include="Swashbuckle.AspNetCore" Version="10.3.0" />
+<PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.12" />
+</ItemGroup>
+</Project>

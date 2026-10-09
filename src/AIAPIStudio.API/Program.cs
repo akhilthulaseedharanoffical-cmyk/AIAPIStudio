@@ -1,0 +1,24 @@
+using System.Text;
+using AIAPIStudio.Application;
+using AIAPIStudio.Infrastructure;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using Serilog;
+
+var builder=WebApplication.CreateBuilder(args);
+builder.Host.UseSerilog((ctx,log)=>log.WriteTo.Console());
+builder.Services.AddDbContext<AppDbContext>(o=>o.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddControllers(); builder.Services.AddEndpointsApiExplorer(); builder.Services.AddSwaggerGen();
+builder.Services.AddHttpClient("Execution",c=>{c.Timeout=TimeSpan.FromSeconds(60);c.DefaultRequestHeaders.UserAgent.ParseAdd("AIAPIStudio/1.0");});
+builder.Services.AddHttpClient("AI",c=>c.Timeout=TimeSpan.FromSeconds(60));
+builder.Services.AddScoped<IApiExecutor,HttpApiExecutor>(); builder.Services.AddSingleton<IInteractiveResponseService,InteractiveResponseService>();
+builder.Services.AddSingleton<IMappingService,MappingService>(); builder.Services.AddSingleton<ITokenService,TokenService>(); builder.Services.AddScoped<IAiService,OpenAiCompatibleService>();
+var jwtKey=builder.Configuration["Jwt:Key"]??"CHANGE_THIS_DEVELOPMENT_KEY_32_CHARACTERS_MIN";
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o=>o.TokenValidationParameters=new TokenValidationParameters{ValidateIssuer=false,ValidateAudience=false,ValidateIssuerSigningKey=true,IssuerSigningKey=new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),ValidateLifetime=true});
+builder.Services.AddAuthorization();
+builder.Services.AddCors(o=>o.AddPolicy("Web",p=>p.WithOrigins("http://localhost:5173","http://127.0.0.1:5173").AllowAnyHeader().AllowAnyMethod()));
+var app=builder.Build();
+app.UseSerilogRequestLogging(); app.UseSwagger(); app.UseSwaggerUI(); app.UseCors("Web"); app.UseAuthentication(); app.UseAuthorization(); app.MapControllers();
+app.MapGet("/health",()=>Results.Ok(new{status="healthy",version="1.0.0"}));
+app.Run();

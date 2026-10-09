@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+<PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>
+<ItemGroup>
+  <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />
+</ItemGroup>
+<ItemGroup><ProjectReference Include="..\AIAPIStudio.Application\AIAPIStudio.Application.csproj" /><ProjectReference Include="..\AIAPIStudio.Infrastructure\AIAPIStudio.Infrastructure.csproj" /></ItemGroup>
+</Project>

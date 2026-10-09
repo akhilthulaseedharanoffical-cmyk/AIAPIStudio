@@ -1,0 +1,21 @@
+namespace AIAPIStudio.Domain;
+
+public abstract class Entity { public Guid Id { get; set; } = Guid.NewGuid(); public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow; public DateTime ModifiedAtUtc { get; set; } = DateTime.UtcNow; }
+
+public sealed class User : Entity { public string Email { get; set; } = ""; public string PasswordHash { get; set; } = ""; public string DisplayName { get; set; } = ""; public bool IsActive { get; set; } = true; public ICollection<OrganizationMember> Memberships { get; set; } = []; }
+public sealed class Organization : Entity { public string Name { get; set; } = ""; public ICollection<OrganizationMember> Members { get; set; } = []; public ICollection<Workspace> Workspaces { get; set; } = []; }
+public sealed class OrganizationMember : Entity { public Guid OrganizationId { get; set; } public Guid UserId { get; set; } public string Role { get; set; } = "Member"; }
+public sealed class Workspace : Entity { public Guid OrganizationId { get; set; } public string Name { get; set; } = ""; public ICollection<Project> Projects { get; set; } = []; }
+public sealed class Project : Entity { public Guid WorkspaceId { get; set; } public string Name { get; set; } = ""; public ICollection<ApiCollection> Collections { get; set; } = []; public ICollection<EnvironmentDefinition> Environments { get; set; } = []; public ICollection<ApiWorkflow> Workflows { get; set; } = []; }
+public sealed class ApiCollection : Entity { public Guid ProjectId { get; set; } public string Name { get; set; } = ""; public ICollection<ApiRequestDefinition> Requests { get; set; } = []; }
+public sealed class ApiRequestDefinition : Entity { public Guid ApiCollectionId { get; set; } public string Name { get; set; } = ""; public string Method { get; set; } = "GET"; public string Url { get; set; } = ""; public string HeadersJson { get; set; } = "{}"; public string QueryJson { get; set; } = "{}"; public string? Body { get; set; } public string? BodyContentType { get; set; } public bool InteractiveEnabled { get; set; } = true; }
+public sealed class EnvironmentDefinition : Entity { public Guid ProjectId { get; set; } public string Name { get; set; } = ""; public string VariablesJson { get; set; } = "{}"; }
+public sealed class ApiExecution : Entity { public Guid? RequestId { get; set; } public string Method { get; set; } = ""; public string Url { get; set; } = ""; public int StatusCode { get; set; } public string ReasonPhrase { get; set; } = ""; public string ContentType { get; set; } = ""; public long DurationMs { get; set; } public string HeadersJson { get; set; } = "{}"; public string Body { get; set; } = ""; }
+public sealed class MappingDefinition : Entity { public Guid ProjectId { get; set; } public string Name { get; set; } = ""; public string RulesJson { get; set; } = "[]"; }
+public sealed class ApiWorkflow : Entity { public Guid ProjectId { get; set; } public string Name { get; set; } = ""; public ICollection<WorkflowNode> Nodes { get; set; } = []; public ICollection<WorkflowConnection> Connections { get; set; } = []; }
+public sealed class WorkflowNode : Entity { public Guid ApiWorkflowId { get; set; } public string Type { get; set; } = "ApiRequest"; public string Name { get; set; } = ""; public string ConfigurationJson { get; set; } = "{}"; }
+public sealed class WorkflowConnection : Entity { public Guid ApiWorkflowId { get; set; } public Guid FromNodeId { get; set; } public Guid ToNodeId { get; set; } }
+public sealed class WorkflowExecution : Entity { public Guid ApiWorkflowId { get; set; } public string Status { get; set; } = "Pending"; public string ContextJson { get; set; } = "{}"; public string? Error { get; set; } }
+public sealed class Credential : Entity { public Guid ProjectId { get; set; } public string Name { get; set; } = ""; public string Type { get; set; } = "ApiKey"; public string EncryptedData { get; set; } = ""; }
+public sealed class TestDefinition : Entity { public Guid ProjectId { get; set; } public string Name { get; set; } = ""; public Guid RequestId { get; set; } public string AssertionsJson { get; set; } = "[]"; }
+public sealed class AuditEvent : Entity { public Guid? UserId { get; set; } public string Action { get; set; } = ""; public string Resource { get; set; } = ""; public string DetailsJson { get; set; } = "{}"; }
