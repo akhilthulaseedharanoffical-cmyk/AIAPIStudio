@@ -18,3 +18,11 @@ Before any change:
 11. Build and test before finishing.
 
 If a requested feature is large, split it into small commits, but implement it yourself; do not create a future implementation plan instead of code.
+
+## Interactive session workflow maintenance
+- Keep each saved session's API-step configuration isolated from other sessions. When adding a step property, update save/restore behavior and document any persistence migration.
+- Reuse the existing Request Builder backend executor for interactive requests; do not implement a second HTTP transport with different semantics.
+- Test both manual single-step execution and Start/Stop workflow execution.
+- cURL import is optional per step. Never make cURL a prerequisite for configuring or executing a request.
+- Disabled workflow steps must be skipped without deleting their request configuration or mapping rules.
+- Validate that response selections reuse saved mapping rules and bind the actual selected response object into the next enabled request.

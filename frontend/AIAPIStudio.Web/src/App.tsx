@@ -45,7 +45,9 @@ export interface InteractiveSessionConfig {
   description: string;
   mappingConnectionId: string;
   requestId?: string;
+  collectionId?: string;
   layout: "Cards" | "Table" | "Form";
+  apiSteps?: InteractiveApiStep[];
 }
 
 export interface MappingConnection {
@@ -126,6 +128,33 @@ const defaultFlightConnections: MappingConnection[] = [
       { id: "r11", sourcePath: "$.passenger.firstName", targetPath: "pnr.leadPax", transformation: "Uppercase", required: true, interactiveEnabled: true, interactiveLabel: "Lead Passenger", interactiveComponent: "Form Field" }
     ]
   }
+];
+
+type InteractiveApiStep = {
+  id: string;
+  apiName: "Availability" | "Pricing" | "SSR / Baggage" | "Booking" | "Custom API";
+  request: ApiRequest;
+  responseBody: string;
+  responseStatus?: number;
+  error?: string;
+  loading?: boolean;
+  enabled?: boolean;
+  curlEnabled?: boolean;
+};
+
+const sampleApiRequests: Record<InteractiveApiStep["apiName"], ApiRequest> = {
+  "Availability": { name: "Flight Availability Sample", method: "POST", url: "https://your-api-host.example/availability", headersJson: '{\n  "Content-Type": "application/json",\n  "Accept": "application/json"\n}', queryJson: "{}", bodyContentType: "application/json", body: JSON.stringify({ origin: "DXB", destination: "COK", departureDate: "2026-11-15", adults: 1 }, null, 2), interactiveEnabled: true },
+  "Pricing": { name: "Flight Pricing Sample", method: "POST", url: "https://your-api-host.example/pricing", headersJson: '{\n  "Content-Type": "application/json",\n  "Accept": "application/json"\n}', queryJson: "{}", bodyContentType: "application/json", body: JSON.stringify({ flightId: "{{selectedFlight.id}}", offerId: "{{selectedFlight.offerId}}", origin: "{{selectedFlight.origin}}", destination: "{{selectedFlight.destination}}", adults: 1 }, null, 2), interactiveEnabled: true },
+  "SSR / Baggage": { name: "SSR and Baggage Sample", method: "POST", url: "https://your-api-host.example/ssr", headersJson: '{\n  "Content-Type": "application/json",\n  "Accept": "application/json"\n}', queryJson: "{}", bodyContentType: "application/json", body: JSON.stringify({ offerId: "{{steps.Pricing.body.offerId}}", flightId: "{{selectedFlight.id}}", passengerCount: 1 }, null, 2), interactiveEnabled: true },
+  "Booking": { name: "Flight Booking Sample", method: "POST", url: "https://your-api-host.example/booking", headersJson: '{\n  "Content-Type": "application/json",\n  "Accept": "application/json"\n}', queryJson: "{}", bodyContentType: "application/json", body: JSON.stringify({ offerId: "{{steps.Pricing.body.offerId}}", flightId: "{{selectedFlight.id}}", passenger: { firstName: "{{passenger.firstName}}", lastName: "{{passenger.lastName}}" } }, null, 2), interactiveEnabled: true },
+  "Custom API": { name: "Custom API Request", method: "POST", url: "https://your-api-host.example/endpoint", headersJson: '{\n  "Content-Type": "application/json",\n  "Accept": "application/json"\n}', queryJson: "{}", bodyContentType: "application/json", body: "{}", interactiveEnabled: true }
+};
+
+const initialInteractiveSteps: InteractiveApiStep[] = [
+  { id: "step-availability", apiName: "Availability", request: { ...sampleApiRequests.Availability }, responseBody: "", enabled: true, curlEnabled: false },
+  { id: "step-pricing", apiName: "Pricing", request: { ...sampleApiRequests.Pricing }, responseBody: "", enabled: true, curlEnabled: false },
+  { id: "step-ssr", apiName: "SSR / Baggage", request: { ...sampleApiRequests["SSR / Baggage"] }, responseBody: "", enabled: true, curlEnabled: false },
+  { id: "step-booking", apiName: "Booking", request: { ...sampleApiRequests.Booking }, responseBody: "", enabled: true, curlEnabled: false }
 ];
 
 const nav: { name: Page; icon: string; hint: string }[] = [
@@ -345,6 +374,29 @@ export default function App() {
   const [selectedInteractiveValues, setSelectedInteractiveValues] = useState<Record<string, unknown>>(() => {
     try { return JSON.parse(localStorage.getItem("aiapistudio.interactiveSelections") || "{}"); } catch { return {}; }
   });
+  const [interactiveSteps, setInteractiveSteps] = useState<InteractiveApiStep[]>(() => {
+    try { const saved = localStorage.getItem("aiapistudio.interactiveApiSteps"); return saved ? JSON.parse(saved) : initialInteractiveSteps; }
+    catch { return initialInteractiveSteps; }
+  });
+  const [activeRuntimeStepId, setActiveRuntimeStepId] = useState("step-availability");
+  const [selectedRuntimeValues, setSelectedRuntimeValues] = useState<Record<string, any>>(() => {
+    try { return JSON.parse(localStorage.getItem("aiapistudio.runtimeValues") || "{}"); } catch { return {}; }
+  });
+  const [runtimeViewMode, setRuntimeViewMode] = useState<"Interactive" | "Classic JSON">("Interactive");
+  const [runtimeRequestToLoad, setRuntimeRequestToLoad] = useState("");
+  const [sessionCurlText, setSessionCurlText] = useState("");
+  const [runtimeRunning, setRuntimeRunning] = useState(false);
+  const [runtimeStopped, setRuntimeStopped] = useState(false);
+  const runtimeAbortRef = useRef<AbortController | null>(null);
+  const runtimeAbortByStepRef = useRef<Record<string, AbortController>>({});
+  const [runtimeRequestTab, setRuntimeRequestTab] = useState<"Params" | "Authorization" | "Headers" | "Body" | "Scripts" | "Settings">("Params");
+  const [runtimeAuth, setRuntimeAuth] = useState<Record<string, { type: string; token: string; apiKeyName: string; apiKeyValue: string; apiKeyLocation: string; username: string; password: string }>>(() => { try { return JSON.parse(localStorage.getItem("aiapistudio.runtimeAuth") || "{}"); } catch { return {}; } });
+  const [runtimeCollectionId, setRuntimeCollectionId] = useState("");
+  const [editingSampleMapping, setEditingSampleMapping] = useState(false);
+  const [sampleMappingDraft, setSampleMappingDraft] = useState("");
+  const [dynamicTokenToInsert, setDynamicTokenToInsert] = useState("{{selectedFlight.id}}");
+  const runtimeBodyRef = useRef<HTMLTextAreaElement>(null);
+
   const [mappingResult, setMappingResult] = useState("");
   const [mappingTestInput, setMappingTestInput] = useState<string>("");
   const [pickerModalOpen, setPickerModalOpen] = useState(false);
@@ -358,6 +410,14 @@ export default function App() {
     } catch {}
   };
 
+  useEffect(() => {
+    try {
+      localStorage.setItem("aiapistudio.interactiveApiSteps", JSON.stringify(interactiveSteps));
+      localStorage.setItem("aiapistudio.runtimeValues", JSON.stringify(selectedRuntimeValues));
+      localStorage.setItem("aiapistudio.runtimeAuth", JSON.stringify(runtimeAuth));
+    } catch { /* browser storage may be disabled or full */ }
+  }, [interactiveSteps, selectedRuntimeValues, runtimeAuth]);
+
   const activeConn = useMemo(() => {
     return connections.find(c => c.id === activeConnId) || connections[0];
   }, [connections, activeConnId]);
@@ -369,18 +429,9 @@ export default function App() {
 
   useEffect(() => {
     setInteractiveSessions(current => {
-      const next = [...current];
-      let changed = false;
-      for (const conn of connections) {
-        if (!next.some(x => x.mappingConnectionId === conn.id)) {
-          next.push({ id: `session-${conn.id}`, name: `${conn.name} Interactive`, description: `Interactive screen for ${conn.sourceName} to ${conn.targetName}.`, mappingConnectionId: conn.id, layout: "Cards" });
-          changed = true;
-        }
-      }
       const existingIds = new Set(connections.map(c => c.id));
-      const filtered = next.filter(x => existingIds.has(x.mappingConnectionId));
-      if (filtered.length !== next.length) changed = true;
-      if (changed) {
+      const filtered = current.filter(x => existingIds.has(x.mappingConnectionId));
+      if (filtered.length !== current.length) {
         try { localStorage.setItem("aiapistudio.interactiveSessions", JSON.stringify(filtered)); } catch { /* browser storage is optional */ }
         return filtered;
       }
@@ -391,6 +442,8 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem("aiapistudio.interactiveSessions", JSON.stringify(interactiveSessions)); } catch { /* browser storage is optional */ }
   }, [interactiveSessions]);
+
+  useEffect(() => { try { localStorage.setItem("aiapistudio.runtimeAuth", JSON.stringify(runtimeAuth)); } catch { /* optional */ } }, [runtimeAuth]);
 
   useEffect(() => {
     const handler = (event: MessageEvent) => {
@@ -548,6 +601,238 @@ export default function App() {
     finally { setBusy(false); }
   }
 
+  function updateRuntimeStep(stepId: string, updater: (step: InteractiveApiStep) => InteractiveApiStep) {
+    setInteractiveSteps(prev => prev.map(step => step.id === stepId ? updater(step) : step));
+  }
+
+  function runtimeContext(overrides: Record<string, any> = {}) {
+    const stepBodies: Record<string, any> = {};
+    interactiveSteps.forEach(step => {
+      let body: any = step.responseBody;
+      try { body = JSON.parse(step.responseBody || "{}"); } catch { /* keep text */ }
+      const key = step.apiName.split(" ")[0].replace(/[^a-zA-Z0-9_]/g, "");
+      stepBodies[key] = { body, status: step.responseStatus };
+    });
+    return { ...selectedRuntimeValues, ...overrides, steps: stepBodies };
+  }
+
+  function resolveRuntimeTokens(value: string, context: Record<string, any>) {
+    return value.replace(/{{\s*([^}]+?)\s*}}/g, (_match, path: string) => {
+      const result = extractPath(context, path.trim());
+      return result === undefined || result === null ? "" : typeof result === "object" ? JSON.stringify(result) : String(result);
+    });
+  }
+
+  async function runInteractiveApiStep(stepId: string, contextOverride?: Record<string, any>, autoContinue = false, requestOverride?: ApiRequest) {
+    const stepIndex = interactiveSteps.findIndex(s => s.id === stepId);
+    const step = interactiveSteps[stepIndex];
+    if (!step) return;
+    if (step.enabled === false) { setNotice(`${step.apiName} is disabled and was skipped.`); return; }
+    const context = runtimeContext(contextOverride || {});
+    updateRuntimeStep(stepId, current => ({ ...current, loading: true, error: undefined }));
+    setActiveRuntimeStepId(stepId);
+    setError("");
+    try {
+      const req = requestOverride || step.request;
+      const urlText = resolveRuntimeTokens(req.url, context);
+      const url = new URL(urlText);
+      let headers: Record<string, any> = {};
+      let query: Record<string, any> = {};
+      try { headers = JSON.parse(resolveRuntimeTokens(req.headersJson || "{}", context)); } catch { throw new Error(`${step.apiName}: Headers must be valid JSON after resolving dynamic values.`); }
+      const auth = runtimeAuth[stepId];
+      if (auth?.type === "bearer" && auth.token) headers.Authorization = `Bearer ${resolveRuntimeTokens(auth.token, context)}`;
+      else if (auth?.type === "basic") headers.Authorization = `Basic ${btoa(`${auth.username || ""}:${auth.password || ""}`)}`;
+      else if (auth?.type === "apiKey" && auth.apiKeyName && auth.apiKeyLocation === "header") headers[auth.apiKeyName] = resolveRuntimeTokens(auth.apiKeyValue || "", context);
+      try { query = JSON.parse(resolveRuntimeTokens(req.queryJson || "{}", context)); } catch { throw new Error(`${step.apiName}: Query parameters must be valid JSON after resolving dynamic values.`); }
+      if (auth?.type === "apiKey" && auth.apiKeyName && auth.apiKeyLocation === "query") query[auth.apiKeyName] = resolveRuntimeTokens(auth.apiKeyValue || "", context);
+      Object.entries(query).forEach(([key, value]) => { if (value !== undefined && value !== null && String(value) !== "") url.searchParams.set(key, String(value)); });
+      const body = resolveRuntimeTokens(req.body || "", context);
+      if (body.trim()) { try { JSON.parse(body); } catch { throw new Error(`${step.apiName}: Request body must be valid JSON after resolving dynamic values. Check the {{dynamic.tokens}}.`); } }
+      const controller = new AbortController();
+      runtimeAbortRef.current = controller;
+      runtimeAbortByStepRef.current[stepId] = controller;
+      const result = await execute({ ...req, url: url.toString(), headersJson: JSON.stringify(headers), queryJson: JSON.stringify(query), body }, controller.signal);
+      if (runtimeStopped || controller.signal.aborted) return;
+      const responseBody = typeof result?.body === "string" ? result.body : JSON.stringify(result?.body ?? result, null, 2);
+      updateRuntimeStep(stepId, current => ({ ...current, loading: false, responseBody, responseStatus: result?.statusCode ?? result?.status, error: undefined }));
+      setNotice(`${step.apiName} completed${result?.statusCode ? ` (HTTP ${result.statusCode})` : ""}.`);
+      if (autoContinue && stepIndex >= 0 && stepIndex < interactiveSteps.length - 1) {
+        const next = interactiveSteps[stepIndex + 1];
+        await runInteractiveApiStep(next.id, contextOverride, false);
+      }
+    } catch (e) {
+      const controller = runtimeAbortByStepRef.current[stepId];
+      const aborted = controller?.signal.aborted || (e instanceof DOMException && e.name === "AbortError") || String(e).toLowerCase().includes("abort");
+      if (aborted || runtimeStopped) {
+        updateRuntimeStep(stepId, current => ({ ...current, loading: false }));
+        setNotice(`${step.apiName} request stopped.`);
+      } else {
+        const message = String(e);
+        updateRuntimeStep(stepId, current => ({ ...current, loading: false, error: message }));
+        setError(message);
+      }
+    } finally {
+      const finishedController = runtimeAbortByStepRef.current[stepId];
+      delete runtimeAbortByStepRef.current[stepId];
+      if (runtimeAbortRef.current === finishedController) runtimeAbortRef.current = null;
+    }
+  }
+
+  function selectInteractiveResult(stepId: string, item: any, index: number) {
+    const step = interactiveSteps.find(s => s.id === stepId);
+    if (!step) return;
+    const variableName = step.apiName === "Availability" || step.apiName === "Custom API" ? "selectedFlight" : step.apiName === "Pricing" ? "selectedPrice" : "selectedItem";
+    const nextContext = { ...selectedRuntimeValues, [variableName]: item, selectedItem: item, selectedIndex: index };
+    setSelectedRuntimeValues(nextContext);
+    const idx = interactiveSteps.findIndex(s => s.id === stepId);
+    const next = interactiveSteps.slice(idx + 1).find(candidate => candidate.enabled !== false);
+    let nextRequest = next?.request;
+    const mappedValues: Record<string, any> = {};
+    if (activeConn) {
+      activeConn.rules.forEach(rule => {
+        const cleanPath = rule.sourcePath.replace(/^\$\.?/, "");
+        let raw = extractPath(item, rule.sourcePath);
+        if (raw === undefined && cleanPath.includes(".")) raw = extractPath(item, cleanPath.split(".").slice(1).join("."));
+        if (raw === undefined && cleanPath.includes(".")) raw = extractPath(item, cleanPath.split(".").pop() || "");
+        if (raw !== undefined) {
+          const transformed = evaluateTransformation(raw, rule.transformation);
+          mappedValues[rule.targetPath] = transformed;
+          setSelectedInteractiveValues(prev => ({ ...prev, [rule.id]: transformed }));
+        }
+      });
+      if (next && Object.keys(mappedValues).length) {
+        try {
+          const targetBody = JSON.parse(next.request.body || "{}");
+          Object.entries(mappedValues).forEach(([path, value]) => setByPath(targetBody, path, value));
+          nextRequest = { ...next.request, body: JSON.stringify(targetBody, null, 2) };
+          updateRuntimeStep(next.id, current => ({ ...current, request: nextRequest! }));
+        } catch { /* dynamic tokens remain available if the target body is not valid JSON yet */ }
+      }
+    }
+    if (next && runtimeRunning && !runtimeStopped) {
+      setNotice(`${step.apiName} selection saved. Mapping rules and dynamic values are being passed to ${next.apiName}…`);
+      const targetContext = { ...nextContext };
+      Object.entries(mappedValues).forEach(([path, value]) => setByPath(targetContext, path, value));
+      void runInteractiveApiStep(next.id, targetContext, false, nextRequest);
+    } else if (next) {
+      setNotice(`${step.apiName} selection saved. Select Send request on ${next.apiName} to continue manually, or Start workflow to enable step-to-step execution.`);
+    } else {
+      setNotice(`${step.apiName} selection saved. This is the final configured API step.`);
+    }
+  }
+
+  function resetInteractiveSession() {
+    setSelectedRuntimeValues({});
+    setSelectedInteractiveValues({});
+    setInteractiveSteps(prev => prev.map(step => ({ ...step, responseBody: "", responseStatus: undefined, error: undefined, loading: false })));
+    try {
+      localStorage.removeItem("aiapistudio.runtimeValues");
+      localStorage.removeItem("aiapistudio.interactiveSelections");
+    } catch { /* storage may be disabled */ }
+    setNotice(`Runtime state reset for ${activeSession?.name || "the active session"}. Request definitions were preserved.`);
+  }
+
+  function createInteractiveSession() {
+    const conn = activeConn || connections[0];
+    const created: InteractiveSessionConfig = {
+      id: `session-${Date.now()}`, name: `New Interactive Session ${interactiveSessions.length + 1}`,
+      description: "Interactive API session", mappingConnectionId: conn?.id || "", layout: "Cards",
+      collectionId: collections[0]?.id, apiSteps: interactiveSteps.map(step => ({ ...step, responseBody: "", responseStatus: undefined, error: undefined, loading: false }))
+    };
+    setInteractiveSessions(prev => [...prev, created]);
+    setActiveSessionId(created.id);
+    if (conn) setActiveConnId(conn.id);
+    setNotice("New session created. Configure it and choose Save Session.");
+  }
+
+  function deleteActiveSession() {
+    if (!activeSession) return;
+    if (!window.confirm(`Delete session '${activeSession.name}'? This cannot be undone.`)) return;
+    const remaining = interactiveSessions.filter(x => x.id !== activeSession.id);
+    setInteractiveSessions(remaining);
+    setActiveSessionId(remaining[0]?.id || "");
+    try { localStorage.setItem("aiapistudio.interactiveSessions", JSON.stringify(remaining)); } catch { /* browser storage is optional */ }
+    setNotice("Interactive session deleted.");
+  }
+
+  function importCurlIntoRuntime(stepId: string) {
+    const original = importText;
+    try {
+      if (!/^\s*curl\s/i.test(sessionCurlText)) throw new Error("Paste a cURL command beginning with curl.");
+      setImportText(sessionCurlText);
+      // Parse the cURL command using the same parser as Import & Export, then copy the parsed request into this step.
+      const raw = sessionCurlText.trim();
+      const tokens = raw.match(/(?:[^\s"']+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+/g) || [];
+      let method = "GET", url = "", body = "", headers: Record<string, string> = {};
+      const unquote = (v: string) => v.replace(/^['"]|['"]$/g, "");
+      for (let i = 1; i < tokens.length; i++) {
+        const t = tokens[i];
+        if (t === "-X" || t === "--request") { method = unquote(tokens[++i] || "GET").toUpperCase(); continue; }
+        if (t === "-H" || t === "--header") { const h = unquote(tokens[++i] || ""); const at = h.indexOf(":"); if (at > 0) headers[h.slice(0, at).trim()] = h.slice(at + 1).trim(); continue; }
+        if (["-d", "--data", "--data-raw", "--data-binary"].includes(t)) { body = unquote(tokens[++i] || ""); if (method === "GET") method = "POST"; continue; }
+        if (t === "--url") { url = unquote(tokens[++i] || ""); continue; }
+        if (!t.startsWith("-") && !url) url = unquote(t);
+      }
+      if (!url) throw new Error("Could not find a URL in the cURL command.");
+      const parsed = new URL(url); const query: Record<string, string> = {};
+      parsed.searchParams.forEach((v, k) => { query[k] = v; });
+      updateRuntimeStep(stepId, current => ({ ...current, request: { ...current.request, name: `Imported ${method} request`, method, url: `${parsed.origin}${parsed.pathname}`, headersJson: JSON.stringify(headers, null, 2), queryJson: JSON.stringify(query, null, 2), body, bodyContentType: headers["Content-Type"] || "application/json" }, responseBody: "", responseStatus: undefined, error: undefined }));
+      setNotice("cURL imported into the selected interactive API step. Review the endpoint and secrets before sending.");
+      setSessionCurlText("");
+    } catch (e) { setError(String(e)); }
+    finally { setImportText(original); }
+  }
+
+  function addRuntimeStep() {
+    const id = `step-${Date.now()}`;
+    const apiName: InteractiveApiStep["apiName"] = "Custom API";
+    setInteractiveSteps(prev => [...prev, { id, apiName, request: { ...sampleApiRequests[apiName] }, responseBody: "" }]);
+    setActiveRuntimeStepId(id);
+  }
+
+  function loadRuntimeSample(stepId: string, apiName: InteractiveApiStep["apiName"]) {
+    updateRuntimeStep(stepId, step => ({ ...step, apiName, request: { ...sampleApiRequests[apiName] }, responseBody: "", responseStatus: undefined, error: undefined }));
+    setNotice(`${apiName} sample request loaded. Replace the example URL with your actual API endpoint before executing.`);
+  }
+
+  function loadSavedRequestIntoRuntimeStep(stepId: string, requestId: string) {
+    const saved = requests.find(r => r.id === requestId);
+    if (!saved) return;
+    updateRuntimeStep(stepId, step => ({ ...step, apiName: step.apiName, request: { ...saved }, responseBody: "", responseStatus: undefined, error: undefined }));
+    setNotice(`Loaded saved request '${saved.name}' into this API step.`);
+  }
+
+  function insertDynamicToken(token: string) {
+    const step = interactiveSteps.find(s => s.id === activeRuntimeStepId);
+    if (!step) return;
+    const textarea = runtimeBodyRef.current;
+    const body = step.request.body || "";
+    const start = textarea?.selectionStart ?? body.length;
+    const end = textarea?.selectionEnd ?? body.length;
+    const nextBody = body.slice(0, start) + token + body.slice(end);
+    updateRuntimeStep(step.id, current => ({ ...current, request: { ...current.request, body: nextBody } }));
+    setDynamicTokenToInsert(token);
+    requestAnimationFrame(() => { if (textarea) { textarea.focus(); textarea.setSelectionRange(start + token.length, start + token.length); } });
+  }
+
+  function getRuntimeCandidates(bodyText: string): any[] {
+    try {
+      const body = JSON.parse(bodyText || "{}");
+      const queue: any[] = [body];
+      while (queue.length) {
+        const current = queue.shift();
+        if (Array.isArray(current)) {
+          const objects = current.filter(x => x !== null && typeof x === "object");
+          if (objects.length) return objects;
+          current.forEach(x => { if (x && typeof x === "object") queue.push(x); });
+        } else if (current && typeof current === "object") {
+          Object.values(current).forEach(v => { if (v && typeof v === "object") queue.push(v); });
+        }
+      }
+      return [body];
+    } catch { return []; }
+  }
+
   async function saveRequest() {
     setBusy(true); setError("");
     try {
@@ -567,6 +852,51 @@ export default function App() {
       setSelectedId(undefined); setDraft(emptyRequest);
       await load(); setNotice("Request deleted.");
     } catch (e) { setError(String(e)); }
+  }
+
+  function startInteractiveRun(sessionId = activeSessionId) {
+    const session = interactiveSessions.find(item => item.id === sessionId);
+    if (!session) { setError("Select or save an interactive session before starting it."); return; }
+    if (session.apiSteps?.length) setInteractiveSteps(session.apiSteps.map(step => ({ ...step, responseBody: "", responseStatus: undefined, error: undefined, loading: false })));
+    setActiveSessionId(session.id);
+    if (session.mappingConnectionId) setActiveConnId(session.mappingConnectionId);
+    if (session.collectionId) setRuntimeCollectionId(session.collectionId);
+    setSelectedRuntimeValues({}); setSelectedInteractiveValues({});
+    setRuntimeStopped(false); setRuntimeRunning(true); setError("");
+    const steps = session.apiSteps?.length ? session.apiSteps : interactiveSteps;
+    const first = steps.find(step => step.enabled !== false);
+    if (!first) { setRuntimeRunning(false); setError("This session has no enabled API steps."); return; }
+    setNotice(`Started session “${session.name}”. Running ${first.apiName}.`);
+    window.setTimeout(() => { setPage("Interactive Sessions"); void runInteractiveApiStep(first.id, {}, false, first.request); }, 0);
+  }
+
+  function stopInteractiveRun(stepId?: string) {
+    setRuntimeStopped(true);
+    setRuntimeRunning(false);
+    if (stepId) {
+      runtimeAbortByStepRef.current[stepId]?.abort();
+      updateRuntimeStep(stepId, current => ({ ...current, loading: false }));
+      setNotice(`Stop requested for ${interactiveSteps.find(step => step.id === stepId)?.apiName || "the API request"}.`);
+      return;
+    }
+    Object.values(runtimeAbortByStepRef.current).forEach(controller => controller.abort());
+    runtimeAbortRef.current?.abort();
+    setInteractiveSteps(prev => prev.map(step => ({ ...step, loading: false })));
+    setNotice("Interactive workflow stopped. Completed responses and saved request definitions were preserved.");
+  }
+
+  function runSavedInteractiveSession(sessionId: string) {
+    const session = interactiveSessions.find(item => item.id === sessionId);
+    if (!session) {
+      setError("Select or save an interactive session before running it.");
+      return;
+    }
+    setActiveSessionId(session.id);
+    if (session.mappingConnectionId) setActiveConnId(session.mappingConnectionId);
+    if (session.collectionId) setRuntimeCollectionId(session.collectionId);
+    setError("");
+    setNotice(`Running workspace opened for “${session.name}”. Start with the first API step, then select a response item to continue to the next step.`);
+    window.setTimeout(() => document.querySelector(".interactive-runtime-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }), 0);
   }
 
   async function openInteractive() {
@@ -1245,29 +1575,90 @@ export default function App() {
 
           {/* ── INTERACTIVE SESSION DESIGNER ─────────────────────────── */}
           {page === "Interactive Sessions" && (
+            <div className="interactive-runtime-page">
+              <section className="panel interactive-runtime-panel">
+                <div className="panel-heading">
+                  <div><h2>Interactive API Session</h2><p className="muted">Load each API request separately. Select a result to pass its values into the next API request automatically.</p></div>
+                  <div className="button-group"><button onClick={resetInteractiveSession}>Reset session</button><button onClick={() => startInteractiveRun()}>▶ Start workflow</button><button onClick={stopInteractiveRun} disabled={!runtimeRunning}>■ Stop</button><button className="primary" onClick={addRuntimeStep}>＋ Add API step</button></div>
+                </div>
+                <div className="runtime-request-controls runtime-session-collection"><div><label>Active session</label><select value={activeSessionId || ""} onChange={e => { setActiveSessionId(e.target.value); const chosen = interactiveSessions.find(x => x.id === e.target.value); if (chosen?.mappingConnectionId) setActiveConnId(chosen.mappingConnectionId); }}><option value="">Select session…</option>{interactiveSessions.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></div><div><label>Collection for this session</label><select value={activeSession?.collectionId || runtimeCollectionId} onChange={e => { setRuntimeCollectionId(e.target.value); if (activeSession) setInteractiveSessions(prev => prev.map(x => x.id === activeSession.id ? { ...x, collectionId: e.target.value || undefined } : x)); }}><option value="">No collection selected</option>{collections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div><div><label>Manage collections</label><button className="runtime-full-button" onClick={() => setPage("Collections")}>Open Collections</button></div></div>
+                <div className="runtime-token-help"><b>Dynamic values</b><span>Insert these tokens in URL, headers, query JSON or body JSON. Tokens are resolved immediately before each API call.</span><div className="runtime-token-list">{["{{selectedFlight.id}}", "{{selectedFlight.offerId}}", "{{selectedFlight.origin}}", "{{selectedFlight.destination}}", "{{selectedPrice.offerId}}", "{{steps.Availability.body.id}}", "{{steps.Pricing.body.offerId}}", "{{selectedIndex}}"].map(token => <button key={token} type="button" onClick={() => insertDynamicToken(token)} title="Insert at the current cursor in the active request body">{token}</button>)}</div><small>Tip: click inside the request body editor where the value should go, then click a token. Sample request bodies already contain common tokens.</small></div>
+                <div className="runtime-curl-import"><label className="runtime-toggle-label"><input type="checkbox" checked={Boolean(interactiveSteps.find(s => s.id === activeRuntimeStepId)?.curlEnabled)} onChange={e => { const enabled = e.currentTarget.checked; updateRuntimeStep(activeRuntimeStepId, current => ({ ...current, curlEnabled: enabled })); setNotice(enabled ? "cURL import enabled for this API step. Save the session to retain this setting." : "cURL import disabled for this API step."); }} /> <span>Enable cURL import for this API step (optional)</span></label>{interactiveSteps.find(s => s.id === activeRuntimeStepId)?.curlEnabled && <><label>Import cURL into active API step</label><textarea rows={3} value={sessionCurlText} onChange={e => setSessionCurlText(e.target.value)} placeholder={`curl -X POST https://api.example.com/endpoint -H "Content-Type: application/json" -d '{"id":"{{selectedFlight.id}}"}'`} /><button onClick={() => importCurlIntoRuntime(activeRuntimeStepId)}>Import cURL into selected step</button><button onClick={() => { setImportText(sessionCurlText); setImportKind("curl"); setPage("Import & Export"); }}>Open full Import & Export →</button></>}</div>
+                <div className="runtime-mapping-select"><label>Mapping connection used for selected values</label><select value={activeConn?.id || ""} onChange={e => setActiveConnId(e.target.value)}><option value="">No mapping connection</option>{connections.map(connection => <option key={connection.id} value={connection.id}>{connection.name} ({connection.rules.length} rules)</option>)}</select><span className="muted">When a result is selected, matching rules are applied to the next request body. Dynamic tokens can also be used for fields not covered by rules.</span></div>
+                <div className="runtime-step-list">
+                  {interactiveSteps.map((step, stepIndex) => {
+                    const isActive = activeRuntimeStepId === step.id;
+                    const candidates = getRuntimeCandidates(step.responseBody);
+                    let parsed: any = step.responseBody;
+                    try { parsed = JSON.parse(step.responseBody || "{}"); } catch { /* show raw text */ }
+                    return <article className={`runtime-api-step${isActive ? " active" : ""}`} key={step.id}>
+                      <div className="runtime-step-heading">
+                        <button className="runtime-step-title" onClick={() => setActiveRuntimeStepId(step.id)}><span className="runtime-step-number">{stepIndex + 1}</span><span><b>{step.apiName}</b><small>{step.request.name || "Unnamed API request"}</small></span></button>
+                        <div className="button-group"><span className={`status-chip ${step.error ? "failure" : step.responseBody ? "success" : ""}`}>{step.loading ? "Running…" : step.error ? "Failed" : step.responseBody ? `HTTP ${step.responseStatus ?? "OK"}` : "Not run"}</span><button className="primary" disabled={!!step.loading} onClick={() => { setRuntimeStopped(false); void runInteractiveApiStep(step.id); }}>{step.loading ? "Request running…" : "Hit backend"}</button><button disabled={!step.loading} onClick={() => stopInteractiveRun(step.id)}>■ Stop request</button></div>
+                      </div>
+                      {isActive && <>
+                        <div className="runtime-request-controls">
+                          <div><label>API name / component</label><select value={step.apiName} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, apiName: e.target.value as InteractiveApiStep["apiName"] }))}>{Object.keys(sampleApiRequests).map(name => <option key={name} value={name}>{name}</option>)}</select></div>
+                          <div><label>Sample request for this API</label><button onClick={() => loadRuntimeSample(step.id, step.apiName)} className="runtime-full-button">Load {step.apiName} sample</button><small className="muted">Loads this component's editable request template.</small></div>
+                          <div><label>Load saved request</label><select value={runtimeRequestToLoad} onChange={e => { setRuntimeRequestToLoad(e.target.value); if (e.target.value) loadSavedRequestIntoRuntimeStep(step.id, e.target.value); }}><option value="">Choose saved request…</option>{requests.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
+                        </div>
+                        <div className="runtime-request-editor">
+                          <div className="runtime-url-row"><select value={step.request.method} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, request: { ...current.request, method: e.target.value } }))}>{["GET", "POST", "PUT", "PATCH", "DELETE"].map(m => <option key={m}>{m}</option>)}</select><input value={step.request.url} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, request: { ...current.request, url: e.target.value } }))} placeholder="https://your-api-host/endpoint" /></div>
+                          <label className="runtime-toggle-label"><input type="checkbox" checked={step.enabled !== false} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, enabled: e.target.checked }))} /> Enable this API step in the workflow</label><label>Request name</label><input value={step.request.name} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, request: { ...current.request, name: e.target.value } }))} />
+                          <div className="runtime-request-tabs">{(["Params", "Authorization", "Headers", "Body", "Scripts", "Settings"] as const).map(tab => <button key={tab} className={runtimeRequestTab === tab ? "selected" : ""} onClick={() => setRuntimeRequestTab(tab)}>{tab}</button>)}</div>
+                          {runtimeRequestTab === "Params" && <div className="runtime-tab-panel"><p className="muted">Query parameters are added to the URL when this request is sent.</p><label>Query parameters JSON</label><textarea rows={7} value={step.request.queryJson} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, request: { ...current.request, queryJson: e.target.value } }))} spellCheck={false} /></div>}
+                          {runtimeRequestTab === "Authorization" && <div className="runtime-tab-panel"><label>Authorization type</label><select value={runtimeAuth[step.id]?.type || "none"} onChange={e => setRuntimeAuth(prev => ({ ...prev, [step.id]: { type: e.target.value, token: prev[step.id]?.token || "", apiKeyName: prev[step.id]?.apiKeyName || "x-api-key", apiKeyValue: prev[step.id]?.apiKeyValue || "", apiKeyLocation: prev[step.id]?.apiKeyLocation || "header", username: prev[step.id]?.username || "", password: prev[step.id]?.password || "" } }))}><option value="none">No Auth</option><option value="bearer">Bearer Token</option><option value="basic">Basic Auth</option><option value="apiKey">API Key</option></select>
+                            {(runtimeAuth[step.id]?.type || "none") === "bearer" && <><label>Bearer token</label><input type="password" autoComplete="off" value={runtimeAuth[step.id]?.token || ""} onChange={e => setRuntimeAuth(prev => ({ ...prev, [step.id]: { type: "bearer", token: e.target.value, apiKeyName: prev[step.id]?.apiKeyName || "x-api-key", apiKeyValue: prev[step.id]?.apiKeyValue || "", apiKeyLocation: prev[step.id]?.apiKeyLocation || "header", username: prev[step.id]?.username || "", password: prev[step.id]?.password || "" } }))} placeholder="Enter bearer token" /></>}
+                            {(runtimeAuth[step.id]?.type || "none") === "basic" && <div className="runtime-json-editors"><div><label>Username</label><input value={runtimeAuth[step.id]?.username || ""} onChange={e => setRuntimeAuth(prev => ({ ...prev, [step.id]: { ...(prev[step.id] || { type: "basic", token: "", apiKeyName: "x-api-key", apiKeyValue: "", apiKeyLocation: "header", password: "" }), username: e.target.value } }))} /></div><div><label>Password</label><input type="password" value={runtimeAuth[step.id]?.password || ""} onChange={e => setRuntimeAuth(prev => ({ ...prev, [step.id]: { ...(prev[step.id] || { type: "basic", token: "", apiKeyName: "x-api-key", apiKeyValue: "", apiKeyLocation: "header", username: "" }), password: e.target.value } }))} /></div></div>}
+                            {(runtimeAuth[step.id]?.type || "none") === "apiKey" && <><label>API key name</label><input value={runtimeAuth[step.id]?.apiKeyName || "x-api-key"} onChange={e => setRuntimeAuth(prev => ({ ...prev, [step.id]: { ...(prev[step.id] || { type: "apiKey", token: "", apiKeyValue: "", apiKeyLocation: "header", username: "", password: "" }), apiKeyName: e.target.value } }))} /><label>API key value</label><input type="password" value={runtimeAuth[step.id]?.apiKeyValue || ""} onChange={e => setRuntimeAuth(prev => ({ ...prev, [step.id]: { ...(prev[step.id] || { type: "apiKey", token: "", apiKeyName: "x-api-key", apiKeyLocation: "header", username: "", password: "" }), apiKeyValue: e.target.value } }))} /><label>Send API key in</label><select value={runtimeAuth[step.id]?.apiKeyLocation || "header"} onChange={e => setRuntimeAuth(prev => ({ ...prev, [step.id]: { ...(prev[step.id] || { type: "apiKey", token: "", apiKeyName: "x-api-key", apiKeyValue: "", username: "", password: "" }), apiKeyLocation: e.target.value } }))}><option value="header">Header</option><option value="query">Query parameter</option></select></>}
+                            <small className="muted">Credentials are stored in this browser's local storage for this prototype. Use a server-side credential vault before production use.</small></div>}
+                          {runtimeRequestTab === "Headers" && <div className="runtime-tab-panel"><label>Headers JSON</label><textarea rows={8} value={step.request.headersJson} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, request: { ...current.request, headersJson: e.target.value } }))} spellCheck={false} /><small className="muted">Authorization headers configured in the Authorization tab are applied when sending.</small></div>}
+                          {runtimeRequestTab === "Body" && <div className="runtime-tab-panel"><label>Request body JSON — dynamic tokens supported</label><textarea ref={isActive ? runtimeBodyRef : undefined} className="runtime-body-editor" rows={9} value={step.request.body || ""} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, request: { ...current.request, body: e.target.value } }))} spellCheck={false} /></div>}
+                          {runtimeRequestTab === "Scripts" && <div className="runtime-tab-panel"><p>Pre-request and post-response scripts are managed in the standalone Request Builder. Load a saved request to reuse its configured request data.</p><button onClick={() => setPage("Requests")}>Open Request Builder</button></div>}
+                          {runtimeRequestTab === "Settings" && <div className="runtime-tab-panel"><label>Body content type</label><select value={step.request.bodyContentType || "application/json"} onChange={e => updateRuntimeStep(step.id, current => ({ ...current, request: { ...current.request, bodyContentType: e.target.value } }))}><option value="application/json">JSON</option><option value="application/x-www-form-urlencoded">Form URL encoded</option><option value="text/plain">Text</option></select><p className="muted">Timeout and redirect settings use the backend executor defaults.</p></div>}
+                          <div className="runtime-step-actions"><span className="muted">API requests run through the configured backend executor. Example host URLs must be replaced with your real endpoint.</span><button onClick={() => setInteractiveSteps(prev => prev.filter(s => s.id !== step.id))} disabled={interactiveSteps.length <= 1}>Remove step</button></div>
+                        </div>
+                        {step.error && <div className="error-banner">{step.error}</div>}
+                        {step.responseBody && <div className="runtime-response-area"><div className="runtime-response-heading"><div><h3>Response {step.responseStatus ? `(HTTP ${step.responseStatus})` : ""}</h3><p className="muted">Selecting an item stores it as a dynamic value and automatically runs the next configured API step.</p></div><div className="button-group"><button className={runtimeViewMode === "Interactive" ? "selected" : ""} onClick={() => setRuntimeViewMode("Interactive")}>Interactive</button><button className={runtimeViewMode === "Classic JSON" ? "selected" : ""} onClick={() => setRuntimeViewMode("Classic JSON")}>Classic JSON</button></div></div>
+                          {runtimeViewMode === "Classic JSON" ? <pre className="runtime-json-output">{typeof parsed === "string" ? parsed : JSON.stringify(parsed, null, 2)}</pre> : <div className="runtime-result-grid">{candidates.map((item, i) => { const entries = item && typeof item === "object" ? Object.entries(item).filter(([k, v]) => typeof v !== "object" && v !== null && !/token|password|secret|credential/i.test(k)).slice(0, 7) : [["Value", item]]; return <article className="runtime-result-card" key={i}><div className="runtime-result-card-title">{String(item?.airlineName || item?.airline || item?.carrier || item?.name || item?.flightNumber || item?.id || `Result ${i + 1}`)}</div>{entries.map(([k, v]) => <div className="runtime-result-field" key={k}><span>{k}</span><b>{String(v)}</b></div>)}<button className="primary" onClick={() => selectInteractiveResult(step.id, item, i)}>{step.apiName === "Availability" ? "Select flight → Price" : step.apiName === "Pricing" ? "Select priced option → Continue" : "Select and continue →"}</button></article>; })}{!candidates.length && <div className="runtime-json-output">Response could not be parsed as JSON, or no selectable objects were found. Switch to Classic JSON to inspect it.</div>}</div>}
+                        </div>}
+                      </>}
+                    </article>;
+                  })}
+                </div>
+                <div className="runtime-selected-context"><b>Current dynamic context</b><pre>{JSON.stringify(selectedRuntimeValues, null, 2)}</pre></div>
+              </section>
+            </div>
+          )}
+
+          {/* ── INTERACTIVE SESSION DESIGNER ─────────────────────────── */}
+          {page === "Interactive Sessions" && (
             <div className="interactive-designer-layout">
               <section className="panel interactive-session-list">
                 <div className="panel-heading"><h2>Sessions</h2><span className="muted">{interactiveSessions.length} linked</span></div>
                 <p className="muted">Each Mapping connection has its own session. Enable or disable fields and configure their display type in the Mapping Rules table.</p>
                 {interactiveSessions.map(session => {
                   const conn = connections.find(c => c.id === session.mappingConnectionId);
-                  return <button key={session.id} className={`interactive-session-item${activeSession?.id === session.id ? " active" : ""}`} onClick={() => { setActiveSessionId(session.id); if (conn) setActiveConnId(conn.id); }}><b>{session.name}</b><small>{conn?.name || "Mapping connection missing"}</small><span>{conn?.rules.filter(r => r.interactiveEnabled !== false).length || 0} visible rules</span></button>;
+                  return <div key={session.id} className={`interactive-session-item-wrap${activeSession?.id === session.id ? " active" : ""}`}><button className="interactive-session-item" onClick={() => { setActiveSessionId(session.id); if (conn) setActiveConnId(conn.id); if (session.collectionId) setRuntimeCollectionId(session.collectionId); if (session.apiSteps?.length) setInteractiveSteps(session.apiSteps); }}><b>{session.name}</b><small>{conn?.name || "Mapping connection missing"}</small><span>Collection: {collections.find(c => c.id === session.collectionId)?.name || "Unassigned"}</span><span>{conn?.rules.filter(r => r.interactiveEnabled !== false).length || 0} visible rules</span></button><button className="primary session-run-button" onClick={() => startInteractiveRun(session.id)}>▶ Start</button></div>;
                 })}
-                <button className="primary" onClick={() => { if (!activeConn) return; const existing = interactiveSessions.find(x => x.mappingConnectionId === activeConn.id); if (existing) { setActiveSessionId(existing.id); setNotice("This mapping connection already has a linked session. Edit its settings on the right."); return; } const created: InteractiveSessionConfig = { id: `session-${Date.now()}`, name: `${activeConn.name} Interactive`, description: "Interactive response session", mappingConnectionId: activeConn.id, layout: "Cards" }; setInteractiveSessions(prev => [...prev, created]); setActiveSessionId(created.id); }}>＋ Add Session for Current Mapping</button>
+                <button className="primary" onClick={createInteractiveSession}>＋ Create New Session</button>
               </section>
               <section className="panel interactive-designer-main">
                 {activeSession ? <>
-                  <div className="panel-heading"><div><h2>Interactive Session Designer</h2><p className="muted">Configure the screen associated with a Mapping connection.</p></div><button className="primary" onClick={openInteractive}>Preview session ↗</button></div>
+                  <div className="panel-heading"><div><h2>Interactive Session Designer</h2><p className="muted">Configure and save this session. Use Run session to open the API runner above and continue through the configured API steps.</p></div><div className="button-group"><button onClick={deleteActiveSession}>Delete session</button><button onClick={() => startInteractiveRun(activeSession.id)}>▶ Start session</button><button onClick={stopInteractiveRun} disabled={!runtimeRunning}>■ Stop</button><button className="primary" onClick={openInteractive}>Preview response UI ↗</button></div></div>
                   <div className="interactive-config-grid">
                     <div><label>Session name</label><input value={activeSession.name} onChange={e => setInteractiveSessions(prev => prev.map(x => x.id === activeSession.id ? { ...x, name: e.target.value } : x))} /></div>
                     <div><label>Mapping connection</label><select value={activeSession.mappingConnectionId} onChange={e => { const target = connections.find(c => c.id === e.target.value); if (!target) return; setInteractiveSessions(prev => prev.map(x => x.id === activeSession.id ? { ...x, mappingConnectionId: target.id } : x)); setActiveConnId(target.id); }}><option value="">Select mapping</option>{connections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
+                    <div><label>Collection</label><select value={activeSession.collectionId || ""} onChange={e => setInteractiveSessions(prev => prev.map(x => x.id === activeSession.id ? { ...x, collectionId: e.target.value || undefined } : x))}><option value="">No collection</option>{collections.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
                     <div><label>Layout</label><select value={activeSession.layout} onChange={e => setInteractiveSessions(prev => prev.map(x => x.id === activeSession.id ? { ...x, layout: e.target.value as InteractiveSessionConfig["layout"] } : x))}><option>Cards</option><option>Table</option><option>Form</option></select></div>
                     <div><label>Associated API request (optional)</label><select value={activeSession.requestId || ""} onChange={e => setInteractiveSessions(prev => prev.map(x => x.id === activeSession.id ? { ...x, requestId: e.target.value || undefined } : x))}><option value="">Use current response / no fixed request</option>{requests.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}</select></div>
                     <div className="interactive-description-field"><label>Description</label><textarea value={activeSession.description} onChange={e => setInteractiveSessions(prev => prev.map(x => x.id === activeSession.id ? { ...x, description: e.target.value } : x))} rows={2} /></div>
                   </div>
+                  <div className="interactive-rule-link-heading"><div><h3>Sample Mapping Input</h3><p className="muted">Edit the sample source payload for this session's mapping connection.</p></div><button onClick={() => { const conn = connections.find(c => c.id === activeSession.mappingConnectionId); setSampleMappingDraft(conn?.sampleSourceJson || "{}"); setEditingSampleMapping(v => !v); }}>{editingSampleMapping ? "Close editor" : "Edit sample mapping"}</button></div>
+                  {editingSampleMapping && <div className="runtime-sample-mapping-editor"><textarea rows={10} value={sampleMappingDraft} onChange={e => setSampleMappingDraft(e.target.value)} spellCheck={false} /><button className="primary" onClick={() => { try { JSON.parse(sampleMappingDraft); const conn = connections.find(c => c.id === activeSession.mappingConnectionId); if (!conn) throw new Error("Select a mapping connection first."); saveConnections(connections.map(c => c.id === conn.id ? { ...c, sampleSourceJson: sampleMappingDraft } : c)); setEditingSampleMapping(false); setNotice("Sample mapping JSON saved."); } catch (e) { setError(`Sample mapping must be valid JSON: ${String(e)}`); } }}>Save sample mapping</button><button onClick={() => { const conn = connections.find(c => c.id === activeSession.mappingConnectionId); setSampleMappingDraft(conn?.sampleSourceJson || "{}"); }}>Reload saved sample</button></div>}
                   <div className="interactive-rule-link-heading"><div><h3>Interactive Bindings</h3><p className="muted">These bindings come directly from the selected mapping's rule area. Changes to paths and transformations stay in Mapping.</p></div><button onClick={() => { setActiveConnId(activeSession.mappingConnectionId); setPage("Mapping"); }}>Edit mapping rules →</button></div>
                   {(() => { const conn = connections.find(c => c.id === activeSession.mappingConnectionId); return conn ? <div className="interactive-binding-list">{conn.rules.map(rule => <div className={`interactive-binding-row${rule.interactiveEnabled === false ? " disabled" : ""}`} key={rule.id}><div><b>{rule.interactiveLabel || rule.targetPath}</b><small>{rule.sourcePath} → {rule.targetPath}</small></div><span className="interactive-type-label">{rule.interactiveComponent || "Card"}</span><span className={`status-chip ${rule.interactiveEnabled === false ? "failure" : "success"}`}>{rule.interactiveEnabled === false ? "Hidden" : "Visible"}</span><span className="interactive-selected-value">{selectedInteractiveValues[rule.id] !== undefined ? `Selected: ${String(selectedInteractiveValues[rule.id])}` : "No value selected"}</span></div>)}</div> : <div className="empty-response">Choose a valid Mapping connection.</div>; })()}
-                  <div className="interactive-designer-footer"><span>Session settings and selections are saved in this browser's local storage in this build.</span><button className="primary" onClick={() => { try { localStorage.setItem("aiapistudio.interactiveSessions", JSON.stringify(interactiveSessions)); setNotice("Interactive session saved locally and linked to its Mapping connection."); } catch (e) { setError(`Could not save session: ${String(e)}`); } }}>Save Session</button></div>
+                  <div className="interactive-designer-footer"><span>Session is saved locally and linked to the selected collection and mapping.</span><div className="button-group"><button onClick={() => setPage("Collections")}>Manage collections</button><button className="primary" onClick={() => { try { const savedSessions = interactiveSessions.map(session => session.id === activeSession.id ? { ...session, apiSteps: interactiveSteps.map(step => ({ ...step, loading: false })) } : session); setInteractiveSessions(savedSessions); localStorage.setItem("aiapistudio.interactiveSessions", JSON.stringify(savedSessions)); setNotice("Interactive session and its API workflow saved locally with request definitions and step enablement."); } catch (e) { setError(`Could not save session: ${String(e)}`); } }}>Save Session</button></div></div>
                 </> : <div className="empty-response"><b>No session selected</b><span>Select a session or create a mapping connection first.</span></div>}
               </section>
             </div>
