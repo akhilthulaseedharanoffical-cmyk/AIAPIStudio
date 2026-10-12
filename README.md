@@ -46,3 +46,9 @@ The Request Builder contains Params, Authorization, Headers, Body, Scripts, and 
 ## Current implementation caveats
 
 This repository is a development baseline, not a production-ready security boundary. Workflow execution, full automated test runs, full OpenAPI/YAML import, backend credential encryption, and server-side secret resolution remain incomplete. Do not use production credentials until the security requirements in `docs/features/07-secure-environments-credentials.md` and `docs/SECURITY.md` are implemented and verified.
+
+## Interactive Session workflow runner
+See `docs/INTERACTIVE_SESSION_WORKFLOW_EXECUTION.md` and `.kiro/specs/interactive-session-workflow/` for saved-session execution, optional cURL import, Start/Stop behavior, step enablement, mapping reuse, acceptance criteria, and remaining production work.
+
+## Shared Request Builder execution
+Interactive Session steps use the same `execute(request, signal)` adapter as Requests > Send. Both call the existing `/api/execution/request` backend endpoint; Interactive Sessions add workflow orchestration and saved mapping before/after execution, not a separate backend executor. See `docs/REQUEST_BUILDER_INTERACTIVE_EXECUTION.md` and `.kiro/steering/interactive-workflows.md`.
