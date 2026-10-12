@@ -2,6 +2,14 @@
 
 This repository contains the complete implementation baseline requested by the product specification.
 
+
+## Interactive Sessions connected to Mapping
+
+The frontend now includes an **Interactive Sessions** sidebar page and an **Interactive** response tab. Each Mapping connection gets a linked session. In **Mapping → Mapping Rules**, each rule has an **Interactive Binding / Rule** area where you can toggle visibility, edit the display label, and choose Card, Table Row, Form Field, Dropdown Option, or Selection Button.
+
+Selections made in the inline interactive view or separate preview window are sent back to the main app and stored in browser local storage. The Mapping Engine Test Bench uses a selected value as that rule's value when running the mapping. Session configuration and mapping connections are currently browser-local, not server-side multi-user records. See [Interactive Sessions and Mapping Integration](docs/INTERACTIVE_SESSIONS_AND_MAPPING.md) for setup and limitations.
+
+
 ## Run PostgreSQL
 docker compose up -d postgres
 
